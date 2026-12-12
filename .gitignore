@@ -1,0 +1,20 @@
+# AI & Editor tools
+.codex/
+.agents/
+
+# AWS local config & credentials
+.aws/
+
+# Temporary & Backup files
+*.bkp
+.*.bkp
+test-backups/
+
+# Secrets, Environment variables & Certificates
+.env
+.env.*
+*.key
+*.pem
+*.crt
+*.csr
+*.srl

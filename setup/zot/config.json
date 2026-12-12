@@ -1,0 +1,32 @@
+{
+  "distSpecVersion": "1.1.0",
+  "storage": {
+    "rootDirectory": "/var/lib/registry"
+  },
+  "http": {
+    "address": "0.0.0.0",
+    "port": "5000"
+  },
+  "log": {
+    "level": "info"
+  },
+  "extensions": {
+    "search": {
+      "enable": true,
+      "cve": {
+        "updateInterval": "24h",
+        "trivy": {
+          "dbRepository": "ghcr.io/aquasecurity/trivy-db",
+          "javaDbRepository": "ghcr.io/aquasecurity/trivy-java-db"
+        }
+      }
+    },
+    "ui": {
+      "enable": true
+    },
+    "trust": {
+      "enable": true,
+      "cosign": true
+    }
+  }
+}

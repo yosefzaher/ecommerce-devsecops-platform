@@ -1,0 +1,170 @@
+services:
+  init-secrets:
+    image: localhost:5000/click2buy/secrets:v1.0
+    build:
+      context: ./Secrets
+      dockerfile: InitSecrets.Dockerfile
+    user: root
+    volumes:
+      - app_secrets:/run/secrets
+      - /etc/aws-iam-anywhere:/certs:ro
+      - /usr/local/bin/aws_signing_helper:/usr/local/bin/aws_signing_helper:ro
+    environment:
+      - AWS_CONFIG_FILE=/certs/aws_config_docker
+    networks:
+      - secret-net
+      - health-net
+
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /run/secrets/db_password && test -s /run/secrets/Jwt__Key"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+
+  init-restore:
+      image: localhost:5000/click2buy/backup:v1.0
+      build:
+        context: ./Backup
+        dockerfile: Backup.Dockerfile
+      volumes:
+        - sql_data:/var/opt/mssql
+        - /etc/aws-iam-anywhere:/certs:ro
+        - /usr/local/bin/aws_signing_helper:/usr/local/bin/aws_signing_helper:ro
+      networks:
+        - egress-net
+      environment:
+        - AWS_CONFIG_FILE=/certs/aws_config_docker
+        - AWS_DEFAULT_REGION=eu-north-1
+        - S3_BUCKET=clicktobuy-db-backups
+        - S3_PATH=sql-backups
+      entrypoint: ["/usr/local/bin/restore-from-s3.sh"]
+      restart: "no"
+
+  database:
+    image: localhost:5000/click2buy/database:v1.0
+    build:
+      context: ./Database
+      dockerfile: Database.Dockerfile
+    environment:
+      - ACCEPT_EULA=Y
+      - MSSQL_PID=Express
+      - MSSQL_SA_PASSWORD_FILE=/run/secrets/db_password
+    volumes:
+      - app_secrets:/run/secrets:ro
+      - sql_data:/var/opt/mssql
+    networks:
+      - data-net
+    depends_on:
+      init-secrets:
+        condition: service_healthy
+      init-restore:
+        condition: service_completed_successfully  
+    labels:
+      - docker-volume-backup.exec-label=ecommerce
+      - docker-volume-backup.archive-pre=/bin/bash -c 'mkdir -p /var/opt/mssql/backups && /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$(cat /run/secrets/db_password)" -C -Q "BACKUP DATABASE [E-CommerceDB] TO DISK = '\''/var/opt/mssql/backups/E-CommerceDB.bak'\'' WITH INIT, FORMAT;"'
+      - docker-volume-backup.archive-post=/bin/bash -c 'rm -f /var/opt/mssql/backups/E-CommerceDB.bak'        
+    
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$(cat /run/secrets/db_password)\" -C -h -1 -W -Q \"SET NOCOUNT ON; SELECT state FROM sys.databases WHERE name = 'E-CommerceDB'\" | grep -q '^0$$' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  backend:
+    image: localhost:5000/click2buy/backend:v1.0
+    build:
+      context: ./Backend
+      dockerfile: Backend.Dockerfile
+    volumes:
+      - app_secrets:/run/secrets:ro
+    networks:
+      - data-net
+      - app-net
+      - health-net
+    depends_on:
+      init-secrets:
+        condition: service_healthy
+      database:
+        condition: service_healthy
+    
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    
+    restart: unless-stopped
+
+  backup:
+      image: localhost:5000/click2buy/backup:v1.0
+      build:
+        context: ./Backup
+        dockerfile: Backup.Dockerfile
+      stop_grace_period: 2m
+      volumes:
+        - sql_data:/backup/sql-data:ro
+        - ./test-backups:/archive
+        - /var/run/docker.sock:/var/run/docker.sock:ro
+        - /etc/aws-iam-anywhere:/certs:ro
+        - /usr/local/bin/aws_signing_helper:/usr/local/bin/aws_signing_helper:ro
+      networks:
+        - egress-net
+      environment:
+        - AWS_CONFIG_FILE=/certs/aws_config_docker
+        - AWS_DEFAULT_REGION=eu-north-1
+        - S3_BUCKET=clicktobuy-db-backups
+        - S3_PATH=sql-backups
+        - BACKUP_CRON_EXPRESSION=@daily
+        - BACKUP_SOURCES=/backup/sql-data/backups
+        - BACKUP_FILENAME=ecommerce-backup-%Y-%m-%dT%H-%M-%S.tar.gz
+        - BACKUP_ARCHIVE=/archive
+        - BACKUP_RETENTION_DAYS=7
+        - EXEC_LABEL=ecommerce
+        - EXEC_FORWARD_OUT=true
+        - BACKUP_CUSTOM_LABEL=ecommerce
+      pre_stop:
+        - command: /usr/local/bin/run-backup.sh
+      depends_on:
+        database:
+          condition: service_healthy
+
+      restart: unless-stopped
+
+  web:
+    image: localhost:5000/click2buy/frontend:v1.0
+    build:
+      context: ./Frontend
+      dockerfile: Frontend.Dockerfile
+    ports:
+      - "80:80"
+    networks:
+      - app-net
+      - web-net
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+
+networks:
+  secret-net:
+  egress-net:
+  app-net:
+    internal: true
+  data-net:
+    internal: true
+  health-net:
+    internal: true
+  web-net:
+volumes:
+  app_secrets:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=16m
+  sql_data:
